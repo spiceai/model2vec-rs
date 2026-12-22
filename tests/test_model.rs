@@ -115,3 +115,31 @@ fn test_normalization_flag_override() {
         "Without normalization override, norm should be larger"
     );
 }
+
+/// The token counts of a batch, next to the vectors `encode_with_args` returns.
+///
+/// The counts come from a WordPiece written for the purpose over the fixture's vocabulary, not
+/// from this crate: `hello world` is two tokens, `and the waiter...` six, and
+/// `unbelievably tokenizable café` nine. `max_length` caps each text, not the batch.
+#[test]
+fn test_encode_with_token_counts() {
+    let model = load_test_model();
+    let texts = ["hello world", "and the waiter...", "", "unbelievably tokenizable café"].map(str::to_string);
+
+    for batch_size in [1, 3, 1024] {
+        let (vectors, counts) = model.encode_with_token_counts(&texts, None, batch_size);
+        assert_eq!(counts, [2, 6, 0, 9]);
+        assert_eq!(vectors, model.encode_with_args(&texts, None, batch_size));
+    }
+    let (vectors, counts) = model.encode_with_token_counts(&texts, Some(3), 1024);
+    assert_eq!(counts, [2, 3, 0, 3]);
+    assert_eq!(vectors, model.encode_with_args(&texts, Some(3), 1024));
+
+    // A word outside the vocabulary is a token, though the embedding leaves it out.
+    let (vectors, counts) = model.encode_with_token_counts(&["hello \u{10ffff}".to_string()], None, 1);
+    assert_eq!(counts, [2]);
+    assert_eq!(vectors, model.encode(&["hello".to_string()]));
+
+    let (vectors, counts) = model.encode_with_token_counts(&[], None, 1024);
+    assert!(vectors.is_empty() && counts.is_empty());
+}

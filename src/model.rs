@@ -49,7 +49,9 @@ impl StaticModel {
                 let t = folder.join("tokenizer.json");
                 let m = folder.join("model.safetensors");
                 if !t.exists() || !m.exists() {
-                    return Err(anyhow!("local path {folder:?} missing tokenizer.json or model.safetensors"));
+                    return Err(anyhow!(
+                        "local path {folder:?} missing tokenizer.json or model.safetensors"
+                    ));
                 }
                 let c = folder.join("config.json");
                 let c = if c.exists() { Some(c) } else { None };
@@ -166,7 +168,21 @@ impl StaticModel {
         max_length: Option<usize>,
         batch_size: usize,
     ) -> Vec<Vec<f32>> {
+        self.encode_with_token_counts(sentences, max_length, batch_size).0
+    }
+
+    /// [`StaticModel::encode_with_args`], and the number of tokens in each text.
+    ///
+    /// A text's count includes tokens outside the vocabulary, which the embedding leaves out,
+    /// and is at most `max_length`.
+    pub fn encode_with_token_counts(
+        &self,
+        sentences: &[String],
+        max_length: Option<usize>,
+        batch_size: usize,
+    ) -> (Vec<Vec<f32>>, Vec<usize>) {
         let mut embeddings = Vec::with_capacity(sentences.len());
+        let mut token_counts = Vec::with_capacity(sentences.len());
 
         // Process in batches
         for batch in sentences.chunks(batch_size) {
@@ -182,6 +198,7 @@ impl StaticModel {
 
             // Tokenize the batch, then pool each token-ID list into a mean vector
             for mut token_ids in self.tokenize_batch_ids(&truncated) {
+                token_counts.push(max_length.map_or(token_ids.len(), |max_tok| token_ids.len().min(max_tok)));
                 // Remove unk tokens if specified
                 if let Some(unk_id) = self.unk_token_id {
                     token_ids.retain(|&id| id as usize != unk_id);
@@ -194,7 +211,7 @@ impl StaticModel {
             }
         }
 
-        embeddings
+        (embeddings, token_counts)
     }
 
     /// Tokenize a batch to raw ID lists (before UNK filtering / truncation).
