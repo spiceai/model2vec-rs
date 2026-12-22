@@ -143,3 +143,31 @@ fn test_encode_with_token_counts() {
     let (vectors, counts) = model.encode_with_token_counts(&[], None, 1024);
     assert!(vectors.is_empty() && counts.is_empty());
 }
+
+/// A tokenizer the fast path does not handle, which pads each batch to its longest text: the
+/// padding is not counted, whatever the batch.
+#[test]
+fn test_token_counts_leave_out_padding() {
+    let dir = std::env::temp_dir().join(format!("model2vec-rs-padding-{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("create the model directory");
+    let fixture = std::path::Path::new("tests/fixtures/test-model-float32");
+    for file in ["model.safetensors", "config.json"] {
+        fs::copy(fixture.join(file), dir.join(file)).expect("copy the model");
+    }
+    let spec = fs::read_to_string(fixture.join("tokenizer.json")).expect("read the tokenizer");
+    let mut spec: serde_json::Value = serde_json::from_str(&spec).expect("parse the tokenizer");
+    spec["pre_tokenizer"] = serde_json::json!({ "type": "Whitespace" });
+    spec["padding"] = serde_json::json!({
+        "strategy": "BatchLongest", "direction": "Right", "pad_to_multiple_of": null,
+        "pad_id": 0, "pad_type_id": 0, "pad_token": "[PAD]"
+    });
+    fs::write(dir.join("tokenizer.json"), spec.to_string()).expect("write the tokenizer");
+
+    let model = StaticModel::from_pretrained(&dir, None, None, None).expect("load the model");
+    fs::remove_dir_all(&dir).expect("remove the model directory");
+    let texts = ["", "hello", "hello world"].map(str::to_string);
+    for batch_size in [1, 1024] {
+        let (_, counts) = model.encode_with_token_counts(&texts, None, batch_size);
+        assert_eq!(counts, [0, 1, 2]);
+    }
+}
