@@ -304,7 +304,22 @@ impl StaticModel {
         max_length: Option<usize>,
         batch_size: usize,
     ) -> Vec<Vec<f32>> {
+        self.encode_with_token_counts(sentences, max_length, batch_size).0
+    }
+
+    /// [`StaticModel::encode_with_args`], and the number of tokens read from each text.
+    ///
+    /// The count is of the text as truncated for `max_length`, so it is at most `max_length`.
+    /// It includes tokens outside the vocabulary, which the embedding leaves out, and not the
+    /// padding a tokenizer may add.
+    pub fn encode_with_token_counts(
+        &self,
+        sentences: &[String],
+        max_length: Option<usize>,
+        batch_size: usize,
+    ) -> (Vec<Vec<f32>>, Vec<usize>) {
         let mut embeddings = Vec::with_capacity(sentences.len());
+        let mut token_counts = Vec::with_capacity(sentences.len());
 
         // Process in batches
         for batch in sentences.chunks(batch_size) {
@@ -319,7 +334,8 @@ impl StaticModel {
                 .collect();
 
             // Tokenize the batch, then pool each token-ID list into a mean vector
-            for mut token_ids in self.tokenize_batch_ids(&truncated) {
+            for (mut token_ids, token_count) in self.tokenize_batch_ids(&truncated) {
+                token_counts.push(max_length.map_or(token_count, |max_tok| token_count.min(max_tok)));
                 // Remove unk tokens if specified
                 if let Some(unk_id) = self.unk_token_id {
                     token_ids.retain(|&id| id as usize != unk_id);
@@ -332,22 +348,33 @@ impl StaticModel {
             }
         }
 
-        embeddings
+        (embeddings, token_counts)
     }
 
-    /// Tokenize a batch to raw ID lists (before UNK filtering / truncation).
+    /// Tokenize a batch to raw ID lists (before UNK filtering / truncation), each with the
+    /// number of its IDs that are not padding.
     /// Uses the custom WordPiece tokenizer when the model matches that
     /// pipeline; non-WordPiece pipelines keep the crate's tokenizer, so
     /// output is unchanged in both cases.
-    fn tokenize_batch_ids(&self, texts: &[&str]) -> Vec<Vec<u32>> {
+    fn tokenize_batch_ids(&self, texts: &[&str]) -> Vec<(Vec<u32>, usize)> {
         if let Some(ft) = &self.fast_tok {
-            return texts.iter().map(|t| ft.encode_ids(t)).collect();
+            return texts
+                .iter()
+                .map(|t| {
+                    let ids = ft.encode_ids(t);
+                    let count = ids.len();
+                    (ids, count)
+                })
+                .collect();
         }
         self.tokenizer
             .encode_batch_fast::<String>(texts.iter().map(|s| (*s).to_string()).collect(), false)
             .expect("tokenization failed")
             .into_iter()
-            .map(|e| e.get_ids().to_vec())
+            .map(|e| {
+                let count = e.get_attention_mask().iter().filter(|&&mask| mask == 1).count();
+                (e.get_ids().to_vec(), count)
+            })
             .collect()
     }
 
